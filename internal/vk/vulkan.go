@@ -391,6 +391,7 @@ import (
 	"image"
 	"math"
 	"runtime"
+	"sort"
 	"sync"
 	"unsafe"
 )
@@ -914,14 +915,16 @@ func ChoosePhysicalDevice(inst Instance, surf Surface) (PhysicalDevice, int, err
 	if err != nil {
 		return nil, 0, err
 	}
+	// Try software implementations such as lavapipe last, so that a
+	// hardware device is preferred when one is available. A software
+	// device still renders on machines without a GPU, such as virtual
+	// machines; recent Mesa versions render to a surface with lavapipe
+	// (see https://gitlab.freedesktop.org/mesa/mesa/-/issues/5473 for
+	// the problem in older versions).
+	sort.SliceStable(devs, func(i, j int) bool {
+		return !isCPU(devs[i]) && isCPU(devs[j])
+	})
 	for _, pd := range devs {
-		var props C.VkPhysicalDeviceProperties
-		C.vkGetPhysicalDeviceProperties(funcs.vkGetPhysicalDeviceProperties, pd, &props)
-		// The lavapipe software implementation doesn't work well rendering to a surface.
-		// See https://gitlab.freedesktop.org/mesa/mesa/-/issues/5473.
-		if surf != 0 && props.deviceType == C.VK_PHYSICAL_DEVICE_TYPE_CPU {
-			continue
-		}
 		const caps = C.VK_QUEUE_GRAPHICS_BIT | C.VK_QUEUE_COMPUTE_BIT
 		queueIdx, ok, err := chooseQueue(pd, surf, caps)
 		if err != nil {
@@ -946,6 +949,13 @@ func ChoosePhysicalDevice(inst Instance, surf Surface) (PhysicalDevice, int, err
 		return pd, queueIdx, nil
 	}
 	return nil, 0, errors.New("vulkan: no suitable device found")
+}
+
+// isCPU reports whether pd is a software implementation.
+func isCPU(pd PhysicalDevice) bool {
+	var props C.VkPhysicalDeviceProperties
+	C.vkGetPhysicalDeviceProperties(funcs.vkGetPhysicalDeviceProperties, pd, &props)
+	return props.deviceType == C.VK_PHYSICAL_DEVICE_TYPE_CPU
 }
 
 func CreateDeviceAndQueue(pd C.VkPhysicalDevice, queueIdx int, exts ...string) (Device, error) {
