@@ -447,10 +447,6 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
 		primaryReads: make(chan transfer.DataEvent, 1),
 		drops:        make(chan wlDrop, 1),
 	}
-	// Default to server-side decorations.
-	if w.decor != nil {
-		w.config.Decorated = true
-	}
 	w.surf = C.wl_compositor_create_surface(d.compositor)
 	if w.surf == nil {
 		w.destroy()
@@ -508,6 +504,10 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
 	if d.decor != nil {
 		w.decor = C.zxdg_decoration_manager_v1_get_toplevel_decoration(d.decor, w.topLvl)
 		C.zxdg_toplevel_decoration_v1_add_listener(w.decor, &C.gio_zxdg_toplevel_decoration_v1_listener, unsafe.Pointer(w.surf))
+		// Ask for the mode that w.config.Decorated starts with. Configure
+		// asks for server-side decorations only if the options change
+		// it, and without a request the compositor chooses.
+		C.zxdg_toplevel_decoration_v1_set_mode(w.decor, C.ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE)
 	}
 	w.updateOpaqueRegion()
 	return w, nil
