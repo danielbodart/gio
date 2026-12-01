@@ -2079,6 +2079,17 @@ func (d *wlDisplay) dispatch() error {
 			return fmt.Errorf("wayland: wl_display_read_events failed: %v", err)
 		}
 		C.wl_display_dispatch_pending(d.disp)
+		// Send what the event handlers asked for, such as the ack of a
+		// configure, before the program gets the events and draws a
+		// frame. Otherwise the requests wait for the next dispatch, and
+		// the compositor may act on its own state in between: wlroots
+		// 0.20 sends a decoration mode only when it differs from the
+		// last acked one, so a mode change that comes before the ack of
+		// the previous change is lost. EAGAIN is fine: the next
+		// dispatch polls for POLLOUT.
+		if ret, err := C.wl_display_flush(d.disp); ret < 0 && err != syscall.EAGAIN {
+			return fmt.Errorf("wayland: wl_display_flush failed: %v", err)
+		}
 	} else {
 		C.wl_display_cancel_read(d.disp)
 	}
