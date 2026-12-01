@@ -5,10 +5,13 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/io/pointer"
 )
 
 // TestToplevelStatesSetTheMode checks that the states of a toplevel
@@ -100,4 +103,71 @@ func TestMoveStartsOnlyWhenThePointerMoves(t *testing.T) {
 	if _, ok := g.motion(f32.Pt(11, 10), 2*time.Second+moveDelay, slop); !ok {
 		t.Error("a motion after the double click time did not start a move")
 	}
+}
+
+// TestEveryCursorHasAShape checks that every Gio cursor that shows
+// something has a cursor-shape protocol shape, so that the compositor
+// never gets the invalid shape 0.
+func TestEveryCursorHasAShape(t *testing.T) {
+	if len(cursorShapes) != len(xCursor) {
+		t.Fatalf("%d cursor shapes for %d cursors", len(cursorShapes), len(xCursor))
+	}
+	for c, shape := range cursorShapes {
+		if c != int(pointer.CursorNone) && shape == 0 {
+			t.Errorf("cursor %v has no shape", pointer.Cursor(c))
+		}
+	}
+	// The numbers of the protocol's shape enum.
+	for c, want := range map[pointer.Cursor]uint32{
+		pointer.CursorDefault:                  1,
+		pointer.CursorPointer:                  4,
+		pointer.CursorText:                     9,
+		pointer.CursorNorthWestSouthEastResize: 29,
+	} {
+		if got := cursorShapes[c]; got != want {
+			t.Errorf("cursor %v has shape %d, want %d", c, got, want)
+		}
+	}
+}
+
+// TestCursorThemeAvoidsAMissingDefault checks that without
+// XCURSOR_THEME the window asks for a theme that exists, so that
+// libwayland-cursor does not fall back to its small built-in cursors,
+// and that the size follows XCURSOR_SIZE or else is 24.
+func TestCursorThemeAvoidsAMissingDefault(t *testing.T) {
+	icons := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(icons, "Adwaita", "cursors"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"XCURSOR_PATH": "/nonexistent:" + icons}
+	getenv := func(k string) string { return env[k] }
+	check := func(wantTheme string, wantSize int) {
+		t.Helper()
+		if theme, size := cursorTheme(getenv); theme != wantTheme || size != wantSize {
+			t.Errorf("env %v: theme %q size %d, want %q %d", env, theme, size, wantTheme, wantSize)
+		}
+	}
+
+	check("Adwaita", 24)
+	if err := os.MkdirAll(filepath.Join(icons, "default"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(icons, "default", "index.theme"), []byte("[Icon Theme]\nInherits=Adwaita\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("default", 24)
+	env["XCURSOR_SIZE"] = "48"
+	check("default", 48)
+	env["XCURSOR_SIZE"] = "big"
+	check("default", 24)
+	env["XCURSOR_THEME"] = "Bibata"
+	check("Bibata", 24)
+
+	// Without XCURSOR_PATH, the user's icon directories count.
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".icons", "default", "cursors"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env = map[string]string{"HOME": home}
+	check("default", 24)
 }
