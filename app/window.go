@@ -78,6 +78,12 @@ type Window struct {
 	}
 	fileDropEnabled bool
 	nocontext       bool
+	// inFrame is set while a frame is processed. The frame's ops are in
+	// decorations.Ops, so a frame event that arrives meanwhile, for example
+	// from a platform that dispatches events while it creates the GPU
+	// context, waits in nestedFrame until the frame is done.
+	inFrame     bool
+	nestedFrame *frameEvent
 	// semantic data, lazily evaluated if requested by a backend to speed up
 	// the cases where semantic data is not needed.
 	semantic struct {
@@ -231,6 +237,14 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 }
 
 func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
+	w.inFrame = true
+	defer func() {
+		w.inFrame = false
+		if e := w.nestedFrame; e != nil {
+			w.nestedFrame = nil
+			w.processEvent(*e)
+		}
+	}()
 	w.coalesced.framePending = false
 	wrapper := &w.decorations.Ops
 	off := op.Offset(w.lastFrame.off).Push(wrapper)
@@ -630,6 +644,12 @@ func (w *Window) processEvent(e event.Event) bool {
 	case frameEvent:
 		if e2.Size == (image.Point{}) {
 			panic(errors.New("internal error: zero-sized Draw"))
+		}
+		if w.inFrame {
+			// Preparing the decorations would reset the ops of the
+			// frame in progress.
+			w.nestedFrame = &e2
+			return true
 		}
 		w.metric = e2.Metric
 		w.hasNextFrame = false
