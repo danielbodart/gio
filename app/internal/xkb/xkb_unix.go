@@ -43,6 +43,8 @@ const (
 	_XKB_MOD_NAME_SHIFT = "Shift\x00"
 	_XKB_MOD_NAME_ALT   = "Mod1\x00"
 	_XKB_MOD_NAME_LOGO  = "Mod4\x00"
+	_XKB_MOD_NAME_CAPS  = "Lock\x00"
+	_XKB_MOD_NAME_NUM   = "Mod2\x00"
 )
 
 func (x *Context) Destroy() {
@@ -112,6 +114,38 @@ func (x *Context) SetKeymap(xkbKeyMap, xkbState unsafe.Pointer) {
 	x.state = (*C.struct_xkb_state)(xkbState)
 }
 
+// loadKeymapNames loads the keymap of an XKB layout, such as "gb", from
+// the system's keymap files. Only the tests use it: the platforms send
+// their keymap.
+func (x *Context) loadKeymapNames(layout string) error {
+	x.DestroyKeymapState()
+	clayout := C.CString(layout)
+	defer C.free(unsafe.Pointer(clayout))
+	names := C.struct_xkb_rule_names{layout: clayout}
+	keyMap := C.xkb_keymap_new_from_names(x.Ctx, &names, C.XKB_KEYMAP_COMPILE_NO_FLAGS)
+	if keyMap == nil {
+		return fmt.Errorf("xkb: no keymap for the layout %q", layout)
+	}
+	state := C.xkb_state_new(keyMap)
+	if state == nil {
+		C.xkb_keymap_unref(keyMap)
+		return errors.New("xkb: xkb_state_new failed")
+	}
+	x.keyMap = keyMap
+	x.state = state
+	return nil
+}
+
+// updateKey presses or releases a key in the state, as the keyboard would.
+// Only the tests use it: the platforms send the modifier state.
+func (x *Context) updateKey(keyCode uint32, down bool) {
+	dir := C.enum_xkb_key_direction(C.XKB_KEY_UP)
+	if down {
+		dir = C.XKB_KEY_DOWN
+	}
+	C.xkb_state_update_key(x.state, C.xkb_keycode_t(keyCode), dir)
+}
+
 func (x *Context) LoadKeymap(format int, fd int, size int) error {
 	x.DestroyKeymapState()
 	mapData, err := syscall.Mmap(int(fd), 0, int(size), syscall.PROT_READ, syscall.MAP_SHARED)
@@ -150,6 +184,14 @@ func (x *Context) Modifiers() key.Modifiers {
 	}
 	if C.xkb_state_mod_name_is_active(x.state, (*C.char)(unsafe.Pointer(unsafe.StringData(_XKB_MOD_NAME_LOGO))), C.XKB_STATE_MODS_EFFECTIVE) == 1 {
 		mods |= key.ModSuper
+	}
+	// The lock states are the locked modifiers only: Caps Lock is
+	// on while it is locked, not while its key is held.
+	if C.xkb_state_mod_name_is_active(x.state, (*C.char)(unsafe.Pointer(unsafe.StringData(_XKB_MOD_NAME_CAPS))), C.XKB_STATE_MODS_LOCKED) == 1 {
+		mods |= key.ModCapsLock
+	}
+	if C.xkb_state_mod_name_is_active(x.state, (*C.char)(unsafe.Pointer(unsafe.StringData(_XKB_MOD_NAME_NUM))), C.XKB_STATE_MODS_LOCKED) == 1 {
+		mods |= key.ModNumLock
 	}
 	return mods
 }

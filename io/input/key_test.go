@@ -32,6 +32,27 @@ func TestAllMatchKeyFilter(t *testing.T) {
 	assertEventSequence(t, events(r, -1, key.Filter{Name: "A"}), ke)
 }
 
+// TestKeyFilterIgnoresLockStates checks that Caps Lock and Num Lock, which
+// are lock states and not keys that are held, do not stop a filter from
+// matching, unless the filter requires them.
+func TestKeyFilterIgnoresLockStates(t *testing.T) {
+	locks := key.ModCapsLock | key.ModNumLock
+	ctrlA := key.Event{Name: "A", Modifiers: key.ModCtrl | locks}
+	shortcut := key.Filter{Name: "A", Required: key.ModCtrl}
+	r := new(Router)
+	r.Event(shortcut)
+	r.Queue(ctrlA)
+	assertEventSequence(t, events(r, -1, shortcut), ctrlA)
+
+	caps := key.Filter{Name: "A", Required: key.ModCtrl | key.ModCapsLock}
+	r = new(Router)
+	r.Event(caps)
+	r.Queue(key.Event{Name: "A", Modifiers: key.ModCtrl})
+	assertEventSequence(t, events(r, -1, caps))
+	r.Queue(ctrlA)
+	assertEventSequence(t, events(r, -1, caps), ctrlA)
+}
+
 func TestInputHint(t *testing.T) {
 	r := new(Router)
 	if hint, changed := r.TextInputHint(); hint != key.HintAny || changed {

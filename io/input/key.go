@@ -271,7 +271,9 @@ func keyFilterMatch(focus event.Tag, f key.Filter, e key.Event, system bool) boo
 	if e.Modifiers&f.Required != f.Required {
 		return false
 	}
-	if e.Modifiers&^(f.Required|f.Optional) != 0 {
+	// The lock states are not keys that are held: an event with Caps
+	// Lock on still matches a filter that does not mention it.
+	if e.Modifiers.WithoutLocks()&^(f.Required|f.Optional) != 0 {
 		return false
 	}
 	return true

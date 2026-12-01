@@ -674,7 +674,7 @@ func (h *x11EventHandler) handleEvents() bool {
 			case C.Button4:
 				ev.Kind = pointer.Scroll
 				// scroll up or left (if shift is pressed).
-				if ev.Modifiers == key.ModShift {
+				if ev.Modifiers.WithoutLocks() == key.ModShift {
 					ev.Scroll.X = -scrollScale
 				} else {
 					ev.Scroll.Y = -scrollScale
@@ -682,7 +682,7 @@ func (h *x11EventHandler) handleEvents() bool {
 			case C.Button5:
 				// scroll down or right (if shift is pressed).
 				ev.Kind = pointer.Scroll
-				if ev.Modifiers == key.ModShift {
+				if ev.Modifiers.WithoutLocks() == key.ModShift {
 					ev.Scroll.X = +scrollScale
 				} else {
 					ev.Scroll.Y = +scrollScale

@@ -231,7 +231,7 @@ func (e *Selectable) processPointer(gtx layout.Context) {
 					Y: int(math.Round(float64(evt.Position.Y))),
 				})
 				gtx.Execute(key.FocusCmd{Tag: e})
-				if evt.Modifiers == key.ModShift {
+				if evt.Modifiers.WithoutLocks() == key.ModShift {
 					start, end := e.text.Selection()
 					// If they clicked closer to the end, then change the end to
 					// where the caret used to be (effectively swapping start & end).
@@ -339,7 +339,7 @@ func (e *Selectable) command(gtx layout.Context, k key.Event) {
 	if k.Modifiers.Contain(key.ModShift) {
 		selAct = selectionExtend
 	}
-	if k.Modifiers == key.ModShortcut {
+	if k.Modifiers.WithoutLocks() == key.ModShortcut {
 		switch k.Name {
 		// Copy or Cut selection -- ignored if nothing selected.
 		case "C", "X":

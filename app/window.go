@@ -735,17 +735,17 @@ func (w *Window) processEvent(e event.Event) bool {
 		if e, ok := e2.(key.Event); ok && e.State == key.Press {
 			isMobile := runtime.GOOS == "ios" || runtime.GOOS == "android"
 			switch {
-			case e.Name == key.NameTab && e.Modifiers == 0:
+			case e.Name == key.NameTab && e.Modifiers.WithoutLocks() == 0:
 				focusDir = key.FocusForward
-			case e.Name == key.NameTab && e.Modifiers == key.ModShift:
+			case e.Name == key.NameTab && e.Modifiers.WithoutLocks() == key.ModShift:
 				focusDir = key.FocusBackward
-			case e.Name == key.NameUpArrow && e.Modifiers == 0 && isMobile:
+			case e.Name == key.NameUpArrow && e.Modifiers.WithoutLocks() == 0 && isMobile:
 				focusDir = key.FocusUp
-			case e.Name == key.NameDownArrow && e.Modifiers == 0 && isMobile:
+			case e.Name == key.NameDownArrow && e.Modifiers.WithoutLocks() == 0 && isMobile:
 				focusDir = key.FocusDown
-			case e.Name == key.NameLeftArrow && e.Modifiers == 0 && isMobile:
+			case e.Name == key.NameLeftArrow && e.Modifiers.WithoutLocks() == 0 && isMobile:
 				focusDir = key.FocusLeft
-			case e.Name == key.NameRightArrow && e.Modifiers == 0 && isMobile:
+			case e.Name == key.NameRightArrow && e.Modifiers.WithoutLocks() == 0 && isMobile:
 				focusDir = key.FocusRight
 			}
 		}

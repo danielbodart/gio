@@ -174,7 +174,21 @@ const (
 	// ModSuper is the "logo" modifier key, often
 	// represented by a Windows logo.
 	ModSuper
+	// ModCapsLock is set while Caps Lock is on. Unlike the
+	// modifiers above, it is a lock state and not a key that
+	// is held, so a Filter matches an event with it set unless
+	// the Filter requires it.
+	ModCapsLock
+	// ModNumLock is set while Num Lock is on. Like ModCapsLock,
+	// a Filter ignores it unless the Filter requires it.
+	ModNumLock
 )
+
+// WithoutLocks returns m without the lock states ModCapsLock and
+// ModNumLock, for a comparison with the modifier keys that are held.
+func (m Modifiers) WithoutLocks() Modifiers {
+	return m &^ (ModCapsLock | ModNumLock)
+}
 
 // Name is the identifier for a keyboard key.
 //
@@ -286,6 +300,12 @@ func (m Modifiers) String() string {
 	}
 	if m.Contain(ModSuper) {
 		strs = append(strs, string(NameSuper))
+	}
+	if m.Contain(ModCapsLock) {
+		strs = append(strs, "CapsLock")
+	}
+	if m.Contain(ModNumLock) {
+		strs = append(strs, "NumLock")
 	}
 	return strings.Join(strs, "-")
 }
