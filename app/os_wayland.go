@@ -247,6 +247,9 @@ type window struct {
 	config       Config
 	wsize        image.Point // window config size before going fullscreen or maximized
 	inCompositor bool        // window is moving or being resized
+	// stateMode is the mode that the toplevel states of the last
+	// configure event give. A minimized window returns to it.
+	stateMode WindowMode
 
 	clipReads    chan transfer.DataEvent
 	primaryReads chan transfer.DataEvent
@@ -697,10 +700,80 @@ func gio_onToplevelClose(data unsafe.Pointer, topLvl *C.struct_xdg_toplevel) {
 //export gio_onToplevelConfigure
 func gio_onToplevelConfigure(data unsafe.Pointer, topLvl *C.struct_xdg_toplevel, width, height C.int32_t, states *C.struct_wl_array) {
 	w := callbackLoad(data).(*window)
+	var st []uint32
+	if states != nil && states.size > 0 {
+		st = unsafe.Slice((*uint32)(states.data), states.size/4)
+	}
+	changed := w.applyToplevelStates(st)
 	if width != 0 && height != 0 {
 		w.size = image.Pt(int(width), int(height))
-		w.updateOpaqueRegion()
+	} else if changed && w.config.Mode == Windowed {
+		// The compositor leaves the size to the window: take back
+		// the size from before the maximize or fullscreen.
+		w.size = w.wsize.Div(w.scale)
 	}
+	w.updateOpaqueRegion()
+	if changed {
+		w.ProcessEvent(ConfigEvent{Config: w.config})
+	}
+}
+
+// The xdg_toplevel states, from xdg-shell.
+const (
+	xdgStateMaximized   = 1
+	xdgStateFullscreen  = 2
+	xdgStateTiledLeft   = 5
+	xdgStateTiledRight  = 6
+	xdgStateTiledTop    = 7
+	xdgStateTiledBottom = 8
+	xdgStateSuspended   = 9
+)
+
+// applyToplevelStates sets the window's mode and Tiled from the states of
+// an xdg_toplevel configure event, and reports whether they changed. The
+// compositor may maximize, restore or tile a window by itself, and a
+// request from the window may be refused, so the states are the truth.
+// xdg-shell has no minimized state: a minimized window stays so while it
+// is suspended, and returns to the mode of the states otherwise.
+func (w *window) applyToplevelStates(states []uint32) bool {
+	mode, tiled, suspended := Windowed, false, false
+	for _, s := range states {
+		switch s {
+		case xdgStateMaximized:
+			if mode != Fullscreen {
+				mode = Maximized
+			}
+		case xdgStateFullscreen:
+			mode = Fullscreen
+		case xdgStateTiledLeft, xdgStateTiledRight, xdgStateTiledTop, xdgStateTiledBottom:
+			tiled = true
+		case xdgStateSuspended:
+			suspended = true
+		}
+	}
+	w.stateMode = mode
+	prev := w.config
+	if w.config.Mode != Minimized || !suspended {
+		if w.config.Mode == Windowed && mode != Windowed {
+			// Keep the size to return to, as Configure does.
+			w.wsize = w.config.Size
+		}
+		w.config.Mode = mode
+	}
+	w.config.Tiled = tiled
+	return w.config.Mode != prev.Mode || w.config.Tiled != prev.Tiled
+}
+
+// shown takes a minimized window back to the mode of its toplevel states,
+// and reports whether it was minimized. It is called when the window gets
+// the pointer, the keyboard or an output: xdg-shell has no minimized state,
+// so that is the only sign that it is shown again.
+func (w *window) shown() bool {
+	if w.config.Mode != Minimized {
+		return false
+	}
+	w.config.Mode = w.stateMode
+	return true
 }
 
 //export gio_onToplevelDecorationConfigure
@@ -776,9 +849,7 @@ func gio_onSurfaceEnter(data unsafe.Pointer, surf *C.struct_wl_surface, output *
 		conf.windows = append(conf.windows, w)
 	}
 	w.updateOutputs()
-	if w.config.Mode == Minimized {
-		// Minimized window got brought back up: it is no longer so.
-		w.config.Mode = Windowed
+	if w.shown() {
 		w.ProcessEvent(ConfigEvent{Config: w.config})
 	}
 }
@@ -832,7 +903,9 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
 	case "wl_shm":
 		d.shm = (*C.struct_wl_shm)(C.wl_registry_bind(reg, name, &C.wl_shm_interface, 1))
 	case "xdg_wm_base":
-		d.wm = (*C.struct_xdg_wm_base)(C.wl_registry_bind(reg, name, &C.xdg_wm_base_interface, 1))
+		// Version 2 adds the tiled states to the toplevel's
+		// configure event, and no new requests or events.
+		d.wm = (*C.struct_xdg_wm_base)(C.wl_registry_bind(reg, name, &C.xdg_wm_base_interface, min(version, 2)))
 	case "zxdg_decoration_manager_v1":
 		d.decor = (*C.struct_zxdg_decoration_manager_v1)(C.wl_registry_bind(reg, name, &C.zxdg_decoration_manager_v1_interface, 1))
 	case "zwp_text_input_manager_v3":
@@ -1091,6 +1164,9 @@ func gio_onPointerEnter(data unsafe.Pointer, pointer *C.struct_wl_pointer, seria
 	s.pointerFocus = w
 	w.setCursor(pointer, serial)
 	w.lastPos = f32.Point{X: fromFixed(x), Y: fromFixed(y)}
+	if w.shown() {
+		w.ProcessEvent(ConfigEvent{Config: w.config})
+	}
 }
 
 //export gio_onPointerLeave
@@ -1140,6 +1216,10 @@ func gio_onPointerButton(data unsafe.Pointer, p *C.struct_wl_pointer, serial, t,
 		btn = pointer.ButtonQuinary
 	default:
 		return
+	}
+	if state == 1 && w.shown() {
+		// A press on a window shows that it is no longer minimized.
+		w.ProcessEvent(ConfigEvent{Config: w.config})
 	}
 	if state == 1 && btn == pointer.ButtonPrimary {
 		if _, edge := w.systemGesture(); edge != 0 {
@@ -1560,6 +1640,7 @@ func gio_onKeyboardEnter(data unsafe.Pointer, keyboard *C.struct_wl_keyboard, se
 	s.keyboardFocus = w
 	s.disp.repeat.Stop(0)
 	w.config.Focused = true
+	w.shown()
 	w.ProcessEvent(ConfigEvent{Config: w.config})
 }
 
@@ -2222,7 +2303,7 @@ func (w *window) onPointerMotion(x, y C.wl_fixed_t, t C.uint32_t) {
 // updateCursor updates the system gesture cursor according to the pointer
 // position.
 func (w *window) systemGesture() (*C.struct_wl_cursor, C.uint32_t) {
-	if w.config.Mode != Windowed || w.config.Decorated {
+	if w.config.Mode != Windowed || w.config.Decorated || w.config.Tiled {
 		return nil, 0
 	}
 	_, cfg := w.getConfig()

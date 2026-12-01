@@ -49,6 +49,11 @@ type Config struct {
 	TopMost bool
 	// Focused reports whether the window is focused.
 	Focused bool
+	// Tiled reports whether the window is tiled: the compositor
+	// fits one or more of its edges to other windows or to the
+	// screen, so the window should draw no shadows, rounded
+	// corners or resize borders there. Only Wayland reports it.
+	Tiled bool
 	// decoHeight is the height of the fallback decoration for platforms such
 	// as Wayland that may need fallback client-side decorations.
 	decoHeight unit.Dp
