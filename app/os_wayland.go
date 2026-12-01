@@ -25,6 +25,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/internal/fling"
 	"gioui.org/io/event"
+	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/io/system"
@@ -43,9 +44,13 @@ import (
 //go:generate wayland-scanner client-header /usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml wayland_xdg_decoration.h
 //go:generate wayland-scanner private-code /usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml wayland_xdg_decoration.c
 
+//go:generate wayland-scanner client-header /usr/share/wayland-protocols/unstable/primary-selection/primary-selection-unstable-v1.xml wayland_primary_selection.h
+//go:generate wayland-scanner private-code /usr/share/wayland-protocols/unstable/primary-selection/primary-selection-unstable-v1.xml wayland_primary_selection.c
+
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_xdg_shell.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_xdg_decoration.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_text_input.c
+//go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_primary_selection.c
 
 /*
 #cgo linux pkg-config: wayland-client wayland-cursor
@@ -59,6 +64,7 @@ import (
 #include "wayland_text_input.h"
 #include "wayland_xdg_shell.h"
 #include "wayland_xdg_decoration.h"
+#include "wayland_primary_selection.h"
 
 extern const struct wl_registry_listener gio_registry_listener;
 extern const struct wl_surface_listener gio_surface_listener;
@@ -76,6 +82,9 @@ extern const struct zwp_text_input_v3_listener gio_zwp_text_input_v3_listener;
 extern const struct wl_data_device_listener gio_data_device_listener;
 extern const struct wl_data_offer_listener gio_data_offer_listener;
 extern const struct wl_data_source_listener gio_data_source_listener;
+extern const struct zwp_primary_selection_device_v1_listener gio_primary_selection_device_listener;
+extern const struct zwp_primary_selection_offer_v1_listener gio_primary_selection_offer_listener;
+extern const struct zwp_primary_selection_source_v1_listener gio_primary_selection_source_listener;
 */
 import "C"
 
@@ -87,6 +96,7 @@ type wlDisplay struct {
 	imm               *C.struct_zwp_text_input_manager_v3
 	shm               *C.struct_wl_shm
 	dataDeviceManager *C.struct_wl_data_device_manager
+	primaryManager    *C.struct_zwp_primary_selection_device_manager_v1
 	decor             *C.struct_zxdg_decoration_manager_v1
 	seat              *wlSeat
 	xkb               *xkb.Context
@@ -101,6 +111,8 @@ type wlDisplay struct {
 	repeat        repeatState
 	poller        poller
 	readClipClose chan struct{}
+	// readPrimaryClose is the readClipClose of the primary selection.
+	readPrimaryClose chan struct{}
 }
 
 type wlSeat struct {
@@ -139,6 +151,14 @@ type wlSeat struct {
 	source *C.struct_wl_data_source
 	// content is the content belonging to source.
 	content clipboardContent
+
+	// Primary selection support, as for the clipboard.
+	primaryDev      *C.struct_zwp_primary_selection_device_v1
+	primaryOffers   map[*C.struct_zwp_primary_selection_offer_v1][]string
+	primary         *C.struct_zwp_primary_selection_offer_v1
+	primaryMimeType string
+	primarySource   *C.struct_zwp_primary_selection_source_v1
+	primaryContent  clipboardContent
 }
 
 type repeatState struct {
@@ -217,7 +237,8 @@ type window struct {
 	wsize        image.Point // window config size before going fullscreen or maximized
 	inCompositor bool        // window is moving or being resized
 
-	clipReads chan transfer.DataEvent
+	clipReads    chan transfer.DataEvent
+	primaryReads chan transfer.DataEvent
 
 	wakeups chan struct{}
 
@@ -318,6 +339,48 @@ func (d *wlDisplay) writeClipboard(content clipboardContent) error {
 	return nil
 }
 
+func (d *wlDisplay) writePrimary(content clipboardContent) {
+	s := d.seat
+	if s == nil {
+		return
+	}
+	// Clear old offer.
+	if s.primarySource != nil {
+		C.zwp_primary_selection_source_v1_destroy(s.primarySource)
+		s.primarySource = nil
+		s.primaryContent = clipboardContent{}
+	}
+	if d.primaryManager == nil || s.primaryDev == nil {
+		return
+	}
+	s.primaryContent = content
+	s.primarySource = C.zwp_primary_selection_device_manager_v1_create_source(d.primaryManager)
+	C.zwp_primary_selection_source_v1_add_listener(s.primarySource, &C.gio_primary_selection_source_listener, unsafe.Pointer(s.seat))
+	for _, mime := range clipboardMimeTypes {
+		cmime := C.CString(mime)
+		C.zwp_primary_selection_source_v1_offer(s.primarySource, cmime)
+		C.free(unsafe.Pointer(cmime))
+	}
+	C.zwp_primary_selection_device_v1_set_selection(s.primaryDev, s.primarySource, s.serial)
+}
+
+func (d *wlDisplay) readPrimary() (io.ReadCloser, error) {
+	s := d.seat
+	if s == nil || s.primary == nil {
+		return nil, nil
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	// The receive request duplicates the write end.
+	defer w.Close()
+	cmimeType := C.CString(s.primaryMimeType)
+	defer C.free(unsafe.Pointer(cmimeType))
+	C.zwp_primary_selection_offer_v1_receive(s.primary, cmimeType, C.int32_t(w.Fd()))
+	return r, nil
+}
+
 func (d *wlDisplay) readClipboard() (io.ReadCloser, error) {
 	s := d.seat
 	if s == nil {
@@ -361,12 +424,13 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
 	ppdp := detectUIScale()
 
 	w := &window{
-		disp:      d,
-		scale:     scale,
-		ppdp:      ppdp,
-		ppsp:      ppdp,
-		wakeups:   make(chan struct{}, 1),
-		clipReads: make(chan transfer.DataEvent, 1),
+		disp:         d,
+		scale:        scale,
+		ppdp:         ppdp,
+		ppsp:         ppdp,
+		wakeups:      make(chan struct{}, 1),
+		clipReads:    make(chan transfer.DataEvent, 1),
+		primaryReads: make(chan transfer.DataEvent, 1),
 	}
 	// Default to server-side decorations.
 	if w.decor != nil {
@@ -497,10 +561,27 @@ func (s *wlSeat) flushOffers() {
 	}
 }
 
+// flushPrimaryOffers removes all primary selection offers except
+// the current one.
+func (s *wlSeat) flushPrimaryOffers() {
+	for o := range s.primaryOffers {
+		if o == s.primary {
+			continue
+		}
+		delete(s.primaryOffers, o)
+		callbackDelete(unsafe.Pointer(o))
+		C.zwp_primary_selection_offer_v1_destroy(o)
+	}
+}
+
 func (s *wlSeat) destroy() {
 	if s.source != nil {
 		C.wl_data_source_destroy(s.source)
 		s.source = nil
+	}
+	if s.primarySource != nil {
+		C.zwp_primary_selection_source_v1_destroy(s.primarySource)
+		s.primarySource = nil
 	}
 	if s.im != nil {
 		C.zwp_text_input_v3_destroy(s.im)
@@ -521,6 +602,12 @@ func (s *wlSeat) destroy() {
 	s.flushOffers()
 	if s.dataDev != nil {
 		C.wl_data_device_release(s.dataDev)
+	}
+	s.primary = nil
+	s.flushPrimaryOffers()
+	if s.primaryDev != nil {
+		callbackDelete(unsafe.Pointer(s.primaryDev))
+		C.zwp_primary_selection_device_v1_destroy(s.primaryDev)
 	}
 	if s.seat != nil {
 		callbackDelete(unsafe.Pointer(s.seat))
@@ -715,16 +802,18 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
 			break
 		}
 		d.seat = &wlSeat{
-			disp:      d,
-			name:      name,
-			seat:      s,
-			offers:    make(map[*C.struct_wl_data_offer][]string),
-			touchFoci: make(map[C.int32_t]*window),
+			disp:          d,
+			name:          name,
+			seat:          s,
+			offers:        make(map[*C.struct_wl_data_offer][]string),
+			primaryOffers: make(map[*C.struct_zwp_primary_selection_offer_v1][]string),
+			touchFoci:     make(map[C.int32_t]*window),
 		}
 		callbackStore(unsafe.Pointer(s), d.seat)
 		C.wl_seat_add_listener(s, &C.gio_seat_listener, unsafe.Pointer(s))
 		d.seat.initTextInput()
 		d.bindDataDevice()
+		d.bindPrimaryDevice()
 	case "wl_shm":
 		d.shm = (*C.struct_wl_shm)(C.wl_registry_bind(reg, name, &C.wl_shm_interface, 1))
 	case "xdg_wm_base":
@@ -739,7 +828,61 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
 	case "wl_data_device_manager":
 		d.dataDeviceManager = (*C.struct_wl_data_device_manager)(C.wl_registry_bind(reg, name, &C.wl_data_device_manager_interface, 3))
 		d.bindDataDevice()
+	case "zwp_primary_selection_device_manager_v1":
+		d.primaryManager = (*C.struct_zwp_primary_selection_device_manager_v1)(C.wl_registry_bind(reg, name, &C.zwp_primary_selection_device_manager_v1_interface, 1))
+		d.bindPrimaryDevice()
 	}
+}
+
+//export gio_onPrimarySelectionOfferOffer
+func gio_onPrimarySelectionOfferOffer(data unsafe.Pointer, offer *C.struct_zwp_primary_selection_offer_v1, mime *C.char) {
+	s := callbackLoad(data).(*wlSeat)
+	s.primaryOffers[offer] = append(s.primaryOffers[offer], C.GoString(mime))
+}
+
+//export gio_onPrimarySelectionDeviceOffer
+func gio_onPrimarySelectionDeviceOffer(data unsafe.Pointer, dev *C.struct_zwp_primary_selection_device_v1, id *C.struct_zwp_primary_selection_offer_v1) {
+	s := callbackLoad(data).(*wlSeat)
+	callbackStore(unsafe.Pointer(id), s)
+	C.zwp_primary_selection_offer_v1_add_listener(id, &C.gio_primary_selection_offer_listener, unsafe.Pointer(id))
+	s.primaryOffers[id] = nil
+}
+
+//export gio_onPrimarySelectionDeviceSelection
+func gio_onPrimarySelectionDeviceSelection(data unsafe.Pointer, dev *C.struct_zwp_primary_selection_device_v1, id *C.struct_zwp_primary_selection_offer_v1) {
+	s := callbackLoad(data).(*wlSeat)
+	defer s.flushPrimaryOffers()
+	s.primary = nil
+	for _, want := range clipboardMimeTypes {
+		for _, got := range s.primaryOffers[id] {
+			if want == got {
+				s.primary = id
+				s.primaryMimeType = got
+				return
+			}
+		}
+	}
+}
+
+//export gio_onPrimarySelectionSourceSend
+func gio_onPrimarySelectionSourceSend(data unsafe.Pointer, source *C.struct_zwp_primary_selection_source_v1, mime *C.char, fd C.int32_t) {
+	s := callbackLoad(data).(*wlSeat)
+	content := s.primaryContent.data
+	f := os.NewFile(uintptr(fd), "primary selection")
+	go func() {
+		defer f.Close()
+		f.Write(content)
+	}()
+}
+
+//export gio_onPrimarySelectionSourceCancelled
+func gio_onPrimarySelectionSourceCancelled(data unsafe.Pointer, source *C.struct_zwp_primary_selection_source_v1) {
+	s := callbackLoad(data).(*wlSeat)
+	if s.primarySource == source {
+		s.primaryContent = clipboardContent{}
+		s.primarySource = nil
+	}
+	C.zwp_primary_selection_source_v1_destroy(source)
 }
 
 //export gio_onDataOfferOffer
@@ -1092,6 +1235,38 @@ func (w *window) WriteClipboard(c clipboardContent) {
 	w.disp.writeClipboard(c)
 }
 
+func (w *window) ReadPrimary() {
+	if w.disp.readPrimaryClose != nil {
+		return
+	}
+	r, err := w.disp.readPrimary()
+	if r == nil || err != nil {
+		return
+	}
+	w.disp.readPrimaryClose = make(chan struct{})
+	done := w.disp.readPrimaryClose
+	// Don't let slow transfers block event loop.
+	go func() {
+		defer r.Close()
+		data, _ := io.ReadAll(r)
+		e := transfer.DataEvent{
+			Type: "application/text",
+			Open: func() io.ReadCloser {
+				return io.NopCloser(bytes.NewReader(data))
+			},
+		}
+		select {
+		case w.primaryReads <- e:
+			w.disp.wakeup()
+		case <-done:
+		}
+	}()
+}
+
+func (w *window) WritePrimary(c clipboardContent) {
+	w.disp.writePrimary(c)
+}
+
 func (w *window) Configure(options []Option) {
 	_, cfg := w.getConfig()
 	prev := w.config
@@ -1439,6 +1614,9 @@ func (w *window) dispatch() {
 	case e := <-w.clipReads:
 		w.disp.readClipClose = nil
 		w.ProcessEvent(e)
+	case e := <-w.primaryReads:
+		w.disp.readPrimaryClose = nil
+		w.ProcessEvent(input.PrimarySelectionEvent{Data: e})
 	case <-w.wakeups:
 		w.w.Invalidate()
 	default:
@@ -1496,6 +1674,21 @@ func (w *window) Run(f func()) {
 
 func (w *window) Frame(frame *op.Ops) {
 	w.w.ProcessFrame(frame, nil)
+}
+
+// bindPrimaryDevice initializes the primaryDev field if and only if both
+// the seat and primaryManager fields are initialized.
+func (d *wlDisplay) bindPrimaryDevice() {
+	if d.seat == nil || d.primaryManager == nil {
+		return
+	}
+	dev := C.zwp_primary_selection_device_manager_v1_get_device(d.primaryManager, d.seat.seat)
+	if dev == nil {
+		return
+	}
+	d.seat.primaryDev = dev
+	callbackStore(unsafe.Pointer(dev), d.seat)
+	C.zwp_primary_selection_device_v1_add_listener(dev, &C.gio_primary_selection_device_listener, unsafe.Pointer(dev))
 }
 
 // bindDataDevice initializes the dataDev field if and only if both
@@ -2192,6 +2385,10 @@ func (d *wlDisplay) destroy() {
 	if d.readClipClose != nil {
 		close(d.readClipClose)
 		d.readClipClose = nil
+	}
+	if d.readPrimaryClose != nil {
+		close(d.readPrimaryClose)
+		d.readPrimaryClose = nil
 	}
 	if d.notify.write != 0 {
 		syscall.Close(d.notify.write)

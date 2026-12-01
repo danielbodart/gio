@@ -142,3 +142,67 @@ func TestClipboardWriteSensitive(t *testing.T) {
 		t.Error("a plain write is marked as sensitive")
 	}
 }
+
+func TestPrimaryWriteIsSeparateFromClipboard(t *testing.T) {
+	r := new(Router)
+	const mime = "application/text"
+	r.Source().Execute(clipboard.WriteCmd{Type: mime, Data: io.NopCloser(strings.NewReader("primary")), Primary: true})
+	if _, _, ok := r.WriteClipboard(); ok {
+		t.Error("a primary write wrote the clipboard")
+	}
+	if m, text, ok := r.WritePrimary(); !ok || m != mime || string(text) != "primary" {
+		t.Errorf("got primary write %q %q %v, want %q %q", m, text, ok, mime, "primary")
+	}
+	if _, _, ok := r.WritePrimary(); ok {
+		t.Error("the primary write was returned twice")
+	}
+	r.Source().Execute(clipboard.WriteCmd{Type: mime, Data: io.NopCloser(strings.NewReader("clipboard"))})
+	if _, _, ok := r.WritePrimary(); ok {
+		t.Error("a clipboard write wrote the primary selection")
+	}
+}
+
+func TestPrimaryReadIsSeparateFromClipboard(t *testing.T) {
+	r, handlers := new(Router), make([]int, 2)
+	clip, primary := &handlers[0], &handlers[1]
+	r.Source().Execute(clipboard.ReadCmd{Tag: clip})
+	r.Source().Execute(clipboard.ReadCmd{Tag: primary, Primary: true})
+	if !r.ClipboardRequested() || !r.PrimaryRequested() {
+		t.Fatal("a read was not requested")
+	}
+	if r.PrimaryRequested() {
+		t.Error("the primary read was requested twice")
+	}
+	data := func(text string) transfer.DataEvent {
+		return transfer.DataEvent{
+			Type: "application/text",
+			Open: func() io.ReadCloser { return io.NopCloser(strings.NewReader(text)) },
+		}
+	}
+	read := func(tag *int) string {
+		t.Helper()
+		evts := events(r, -1, transfer.TargetFilter{Target: tag, Type: "application/text"})
+		if len(evts) != 1 {
+			t.Fatalf("got %d events, want 1", len(evts))
+		}
+		rc := evts[0].(transfer.DataEvent).Open()
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	r.Queue(PrimarySelectionEvent{Data: data("primary")})
+	if got := read(primary); got != "primary" {
+		t.Errorf("the primary reader got %q", got)
+	}
+	assertEventTypeSequence(t, events(r, -1, transfer.TargetFilter{Target: clip, Type: "application/text"}))
+
+	r.Queue(data("clipboard"))
+	if got := read(clip); got != "clipboard" {
+		t.Errorf("the clipboard reader got %q", got)
+	}
+	assertEventTypeSequence(t, events(r, -1, transfer.TargetFilter{Target: primary, Type: "application/text"}))
+}

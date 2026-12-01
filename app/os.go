@@ -211,6 +211,16 @@ type driver interface {
 	ProcessEvent(e event.Event)
 }
 
+// primaryDriver is implemented by the drivers of platforms with a
+// primary selection, see [gioui.org/io/clipboard.WriteCmd].
+type primaryDriver interface {
+	// ReadPrimary requests the primary selection content, delivered
+	// as an [input.PrimarySelectionEvent].
+	ReadPrimary()
+	// WritePrimary requests a primary selection write.
+	WritePrimary(c clipboardContent)
+}
+
 // clipboardContent is the content of a clipboard write.
 type clipboardContent struct {
 	mime string

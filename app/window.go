@@ -290,6 +290,13 @@ func (w *Window) updateState() {
 	if q.ClipboardRequested() {
 		w.driver.ReadClipboard()
 	}
+	pd, hasPrimary := w.driver.(primaryDriver)
+	if mime, txt, ok := q.WritePrimary(); ok && hasPrimary {
+		pd.WritePrimary(clipboardContent{mime: mime, data: txt})
+	}
+	if q.PrimaryRequested() && hasPrimary {
+		pd.ReadPrimary()
+	}
 	oldState := w.imeState
 	newState := oldState
 	newState.EditorState = q.EditorState()

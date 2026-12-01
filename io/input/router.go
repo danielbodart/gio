@@ -41,6 +41,8 @@ type Router struct {
 		scratchFilter keyFilter
 	}
 	cqueue clipboardQueue
+	// pqueue is the clipboardQueue of the primary selection.
+	pqueue clipboardQueue
 	// states is the list of pending state changes resulting from
 	// incoming events. The first element, if present, contains the state
 	// and events for the current frame.
@@ -135,6 +137,15 @@ type DropEvent struct {
 
 func (DropEvent) ImplementsEvent() {}
 
+// PrimarySelectionEvent carries the content of the primary selection.
+// Router delivers Data to the handlers that asked for it with a
+// [clipboard.ReadCmd] with Primary set.
+type PrimarySelectionEvent struct {
+	Data transfer.DataEvent
+}
+
+func (PrimarySelectionEvent) ImplementsEvent() {}
+
 // handler contains the per-handler state tracked by a [Router].
 type handler struct {
 	// active tracks whether the handler was active in the current
@@ -179,6 +190,8 @@ type inputState struct {
 	clipboardState
 	keyState
 	pointerState
+	// primary is the clipboardState of the primary selection.
+	primary clipboardState
 }
 
 // taggedEvent represents an event and its target handler.
@@ -504,6 +517,10 @@ func (q *Router) processEvent(e event.Event, system bool) {
 	case DropEvent:
 		evts := q.pointer.queue.drop(q.handlers, e)
 		q.changeState(e, state, evts)
+	case PrimarySelectionEvent:
+		pstate, evts := q.pqueue.Push(state.primary, e.Data)
+		state.primary = pstate
+		q.changeState(e, state, evts)
 	default:
 		panic("unknown event type")
 	}
@@ -578,9 +595,17 @@ func (q *Router) executeCommand(c Command) stateChange {
 	case transfer.OfferCmd:
 		state.pointerState, evts = q.pointer.queue.offer(q.handlers, state.pointerState, req)
 	case clipboard.WriteCmd:
-		q.cqueue.ProcessWriteClipboard(req)
+		if req.Primary {
+			q.pqueue.ProcessWriteClipboard(req)
+		} else {
+			q.cqueue.ProcessWriteClipboard(req)
+		}
 	case clipboard.ReadCmd:
-		state.clipboardState = q.cqueue.ProcessReadClipboard(state.clipboardState, req.Tag)
+		if req.Primary {
+			state.primary = q.pqueue.ProcessReadClipboard(state.primary, req.Tag)
+		} else {
+			state.clipboardState = q.cqueue.ProcessReadClipboard(state.clipboardState, req.Tag)
+		}
 	case pointer.GrabCmd:
 		state.pointerState, evts = q.pointer.queue.grab(state.pointerState, req)
 	case op.InvalidateCmd:
@@ -777,6 +802,18 @@ func (q *Router) ClipboardSensitive() bool {
 // to read the clipboard.
 func (q *Router) ClipboardRequested() bool {
 	return q.cqueue.ClipboardRequested(q.lastState().clipboardState)
+}
+
+// WritePrimary returns the most recent content to be copied
+// to the primary selection, if any.
+func (q *Router) WritePrimary() (mime string, content []byte, ok bool) {
+	return q.pqueue.WriteClipboard()
+}
+
+// PrimaryRequested reports if any new handler is waiting
+// to read the primary selection.
+func (q *Router) PrimaryRequested() bool {
+	return q.pqueue.ClipboardRequested(q.lastState().primary)
 }
 
 // Cursor returns the last cursor set.

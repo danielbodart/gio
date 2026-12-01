@@ -35,13 +35,21 @@ type WriteCmd struct {
 	//     effect in a browser.
 	//
 	// Sensitive does not clear the clipboard later; that is up to the app.
+	// It has no effect on the primary selection.
 	Sensitive bool
+	// Primary writes the primary selection instead of the clipboard. The
+	// primary selection is the text that a middle click pastes. Only
+	// Wayland has one; elsewhere the command does nothing.
+	Primary bool
 }
 
 // ReadCmd requests the text of the clipboard, delivered to
 // the handler through an [io/transfer.DataEvent].
 type ReadCmd struct {
 	Tag event.Tag
+	// Primary reads the primary selection instead of the clipboard, see
+	// [WriteCmd].
+	Primary bool
 }
 
 func (WriteCmd) ImplementsCommand() {}
