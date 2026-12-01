@@ -211,6 +211,8 @@ func (x *Context) DispatchKey(keyCode uint32, state key.State) (symbol uint32, e
 			Name:      name,
 			Modifiers: x.Modifiers(),
 			State:     state,
+			Unshifted: x.unshifted(kc),
+			Keypad:    C.XKB_KEY_KP_Space <= sym && sym <= C.XKB_KEY_KP_Equal,
 		}
 		// Ensure that a physical backtab key is translated to
 		// Shift-Tab.
@@ -260,6 +262,24 @@ func (x *Context) DispatchKey(keyCode uint32, state key.State) (symbol uint32, e
 		events = append(events, key.EditEvent{Text: string(str)})
 	}
 	return
+}
+
+// unshifted is the character that a key types at the first shift level of
+// its current layout, with no modifiers, or 0 if it types none.
+func (x *Context) unshifted(keyCode C.xkb_keycode_t) rune {
+	layout := C.xkb_state_key_get_layout(x.state, keyCode)
+	if layout == C.XKB_LAYOUT_INVALID {
+		return 0
+	}
+	var syms *C.xkb_keysym_t
+	if C.xkb_keymap_key_get_syms_by_level(x.keyMap, keyCode, layout, 0, &syms) != 1 {
+		return 0
+	}
+	r := rune(C.xkb_keysym_to_utf32(*syms))
+	if !unicode.IsPrint(r) {
+		return 0
+	}
+	return r
 }
 
 func (x *Context) charsForKeycode(keyCode C.xkb_keycode_t) []byte {
@@ -419,7 +439,13 @@ func convertKeysym(s C.xkb_keysym_t) (key.Name, bool) {
 		n = "="
 
 	default:
-		return "", false
+		// A character outside ASCII, such as '£' or 'é', is named
+		// by the character, and a letter by its upper case.
+		r := rune(C.xkb_keysym_to_utf32(s))
+		if r <= '~' || !unicode.IsPrint(r) {
+			return "", false
+		}
+		n = key.Name(unicode.ToUpper(r))
 	}
 	return n, true
 }

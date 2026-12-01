@@ -107,6 +107,16 @@ type Event struct {
 	Modifiers Modifiers
 	// State is the state of the key when the event was fired.
 	State State
+	// Unshifted is the character that the key types with no
+	// modifiers in the current keyboard layout, for example '3'
+	// for the key that types '£' with Shift on a UK layout. It is 0
+	// if the key types no character or the platform does not give
+	// it. Only Linux and the BSDs give it.
+	Unshifted rune
+	// Keypad reports whether the key is on the numeric keypad, so
+	// that its digits can be told from the digits above the letters.
+	// Only Linux and the BSDs give it.
+	Keypad bool
 }
 
 // An EditEvent requests an edit by an input method.
