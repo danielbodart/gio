@@ -247,6 +247,9 @@ type window struct {
 	config       Config
 	wsize        image.Point // window config size before going fullscreen or maximized
 	inCompositor bool        // window is moving or being resized
+	// moveGesture is a press on a system.ActionMove area that may
+	// become a move.
+	moveGesture moveGesture
 	// stateMode is the mode that the toplevel states of the last
 	// configure event give. A minimized window returns to it.
 	stateMode WindowMode
@@ -1230,14 +1233,17 @@ func gio_onPointerButton(data unsafe.Pointer, p *C.struct_wl_pointer, serial, t,
 		if ok && w.config.Mode == Windowed {
 			switch act {
 			case system.ActionMove:
-				w.move(serial)
-				return
+				// The move starts when the pointer moves (see
+				// onPointerMotion). The press goes to the program,
+				// so that it sees a double click.
+				w.moveGesture.press(uint32(serial), w.lastPos, time.Duration(t)*time.Millisecond)
 			}
 		}
 	}
 	var kind pointer.Kind
 	switch state {
 	case 0:
+		w.moveGesture.release()
 		w.pointerBtns &^= btn
 		kind = pointer.Release
 		// Move or resize gestures no longer applies.
@@ -1557,6 +1563,53 @@ func (w *window) Perform(actions system.Action) {
 			w.requestClose()
 		}
 	})
+}
+
+// moveSlop is how far the pointer moves with the button down before a
+// press on a system.ActionMove area starts a move.
+const moveSlop = unit.Dp(3)
+
+// moveDelay is how long the button stays down before any motion starts a
+// move: gesture.Click's double click time, so that a double click never
+// moves the window.
+const moveDelay = 200 * time.Millisecond
+
+// moveGesture decides when a press on a system.ActionMove area becomes a
+// move. xdg_toplevel.move hands the pointer to the compositor, so a move
+// that starts at the press keeps the program from ever seeing a second
+// click: a double click on a title bar could not maximize the window.
+// So the move starts only when the pointer moves past moveSlop with the
+// button down, or moves at all after moveDelay.
+type moveGesture struct {
+	pending bool
+	serial  uint32
+	pos     f32.Point
+	time    time.Duration
+}
+
+// press records a press of the primary button, with its input serial.
+func (g *moveGesture) press(serial uint32, pos f32.Point, t time.Duration) {
+	*g = moveGesture{pending: true, serial: serial, pos: pos, time: t}
+}
+
+// release forgets the press.
+func (g *moveGesture) release() {
+	*g = moveGesture{}
+}
+
+// motion reports whether a motion to pos at t starts the move, and the
+// serial of the press to start it with.
+func (g *moveGesture) motion(pos f32.Point, t time.Duration, slop float32) (uint32, bool) {
+	if !g.pending {
+		return 0, false
+	}
+	d := pos.Sub(g.pos)
+	if d.X*d.X+d.Y*d.Y <= slop*slop && t-g.time < moveDelay {
+		return 0, false
+	}
+	serial := g.serial
+	g.release()
+	return serial, true
 }
 
 func (w *window) move(serial C.uint32_t) {
@@ -2284,6 +2337,15 @@ func (w *window) onPointerMotion(x, y C.wl_fixed_t, t C.uint32_t) {
 	w.lastPos = f32.Point{
 		X: fromFixed(x) * float32(w.scale),
 		Y: fromFixed(y) * float32(w.scale),
+	}
+	_, cfg := w.getConfig()
+	if serial, ok := w.moveGesture.motion(w.lastPos, time.Duration(t)*time.Millisecond, float32(cfg.Dp(moveSlop))); ok {
+		// The compositor takes the pointer, and the program gets no
+		// release: cancel the press it has.
+		w.pointerBtns &^= pointer.ButtonPrimary
+		w.ProcessEvent(pointer.Event{Kind: pointer.Cancel})
+		w.move(C.uint32_t(serial))
+		return
 	}
 	w.ProcessEvent(pointer.Event{
 		Kind:      pointer.Move,
