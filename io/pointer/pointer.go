@@ -38,6 +38,14 @@ type Event struct {
 	Position f32.Point
 	// Scroll is the scroll amount, if any.
 	Scroll f32.Point
+	// ScrollSource is the kind of device that made a Scroll or a
+	// ScrollStop event, where the platform reports it.
+	ScrollSource ScrollSource
+	// ScrollSteps is the number of discrete steps in a Scroll event,
+	// such as the notches of a mouse wheel, along each axis and with
+	// the sign of Scroll. It is zero for a device that scrolls without
+	// steps, or where the platform does not report them.
+	ScrollSteps f32.Point
 	// Modifiers is the set of active modifiers when
 	// the mouse button was pressed.
 	Modifiers key.Modifiers
@@ -95,6 +103,9 @@ type Source uint8
 
 // Buttons is a set of mouse buttons
 type Buttons uint8
+
+// ScrollSource is the kind of device behind a scroll.
+type ScrollSource uint8
 
 // Cursor denotes a pre-defined cursor shape. Its Add method adds an
 // operation that sets the cursor shape for the current clip area.
@@ -195,6 +206,10 @@ const (
 	Leave
 	// Scroll of a pointer.
 	Scroll
+	// ScrollStop ends a scroll gesture: the fingers left the touchpad.
+	// It carries no distance. A program that scrolls kinetically
+	// starts to decelerate here.
+	ScrollStop
 )
 
 const (
@@ -202,6 +217,27 @@ const (
 	Mouse Source = iota
 	// Touch generated event.
 	Touch
+)
+
+const (
+	// ScrollSourceUnknown is a scroll from a device that the platform
+	// does not name.
+	ScrollSourceUnknown ScrollSource = iota
+	// ScrollSourceWheel is a mouse wheel that turns in steps (notches).
+	// ScrollSteps counts them.
+	ScrollSourceWheel
+	// ScrollSourceFinger is fingers on a touchpad. A ScrollStop event
+	// comes when they leave it.
+	ScrollSourceFinger
+	// ScrollSourceContinuous is a device that scrolls without steps
+	// and without a stop, such as a pointing stick held with a button.
+	ScrollSourceContinuous
+	// ScrollSourceWheelTilt is the sideways tilt of a mouse wheel.
+	ScrollSourceWheelTilt
+	// ScrollSourceKinetic is a Scroll event that Gio makes itself
+	// after a ScrollStop, to continue the motion of the fingers. A
+	// program that does its own kinetic scrolling ignores these.
+	ScrollSourceKinetic
 )
 
 const (
@@ -290,6 +326,8 @@ func (t Kind) string() string {
 		return "Leave"
 	case Scroll:
 		return "Scroll"
+	case ScrollStop:
+		return "ScrollStop"
 	default:
 		panic("unknown Type")
 	}
@@ -314,6 +352,25 @@ func (s Source) String() string {
 		return "Touch"
 	default:
 		panic("unknown source")
+	}
+}
+
+func (s ScrollSource) String() string {
+	switch s {
+	case ScrollSourceUnknown:
+		return "Unknown"
+	case ScrollSourceWheel:
+		return "Wheel"
+	case ScrollSourceFinger:
+		return "Finger"
+	case ScrollSourceContinuous:
+		return "Continuous"
+	case ScrollSourceWheelTilt:
+		return "WheelTilt"
+	case ScrollSourceKinetic:
+		return "Kinetic"
+	default:
+		panic("unknown scroll source")
 	}
 }
 

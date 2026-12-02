@@ -761,7 +761,7 @@ func (q *pointerQueue) Push(handlers map[event.Tag]*handler, state pointerState,
 		state.pointers = nil
 		return state, evts
 	}
-	if e.Kind == pointer.Scroll {
+	if e.Kind == pointer.Scroll || e.Kind == pointer.ScrollStop {
 		// Scroll events are not bound to a pointer; see pointer.Event.PointerID.
 		return state, q.deliverScrollEvent(handlers, evts, e)
 	}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/event"
@@ -1491,4 +1492,54 @@ func TestPointerScrollDoesNotTrackPointer(t *testing.T) {
 		t.Errorf("got %q, want %q (scroll position must not update the cursor; "+
 			"the live pointer's last position is what determines it)", got, want)
 	}
+}
+
+// TestScrollStopReachesTheHandlersThatAskForIt checks that a ScrollStop
+// goes to the handler under the pointer that asks for the kind, though
+// it carries no distance, and not to a handler that asks only for
+// Scroll, which must not see a kind it does not know.
+func TestScrollStopReachesTheHandlersThatAskForIt(t *testing.T) {
+	stops, scrolls := new(int), new(int)
+	var ops op.Ops
+	var r Router
+	fStops := pointer.Filter{Target: stops, Kinds: pointer.Scroll | pointer.ScrollStop, ScrollY: pointer.ScrollRange{Min: -100, Max: 100}}
+	fScrolls := pointer.Filter{Target: scrolls, Kinds: pointer.Scroll, ScrollY: pointer.ScrollRange{Min: -100, Max: 100}}
+	events(&r, -1, fStops)
+	events(&r, -1, fScrolls)
+
+	area := clip.Rect(image.Rect(0, 0, 100, 100)).Push(&ops)
+	event.Op(&ops, stops)
+	area.Pop()
+	area = clip.Rect(image.Rect(0, 100, 100, 200)).Push(&ops)
+	event.Op(&ops, scrolls)
+	area.Pop()
+	r.Frame(&ops)
+	r.Queue(
+		pointer.Event{
+			Kind:         pointer.Scroll,
+			Position:     f32.Pt(50, 50),
+			Scroll:       f32.Pt(0, 10),
+			ScrollSource: pointer.ScrollSourceFinger,
+		},
+		pointer.Event{
+			Kind:         pointer.ScrollStop,
+			Position:     f32.Pt(50, 50),
+			ScrollSource: pointer.ScrollSourceFinger,
+			Time:         time.Second,
+		},
+		// Over the handler that asks only for Scroll: it does not
+		// get it.
+		pointer.Event{
+			Kind:     pointer.ScrollStop,
+			Position: f32.Pt(50, 150),
+		},
+	)
+	got := events(&r, -1, fStops)
+	assertEventPointerTypeSequence(t, got, pointer.Scroll, pointer.ScrollStop)
+	if len(got) == 2 {
+		if e := got[1].(pointer.Event); e.ScrollSource != pointer.ScrollSourceFinger || e.Time != time.Second {
+			t.Errorf("the stop came with source %v at %v, want Finger at 1s", e.ScrollSource, e.Time)
+		}
+	}
+	assertEventPointerTypeSequence(t, events(&r, -1, fScrolls))
 }

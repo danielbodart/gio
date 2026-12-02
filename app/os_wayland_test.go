@@ -5,6 +5,7 @@
 package app
 
 import (
+	"image"
 	"os"
 	"path/filepath"
 	"testing"
@@ -170,4 +171,60 @@ func TestCursorThemeAvoidsAMissingDefault(t *testing.T) {
 	}
 	env = map[string]string{"HOME": home}
 	check("default", 24)
+}
+
+// TestScrollEventsCarryTheSourceStepsAndStop checks that a wheel notch
+// gives its step count and source, that the lift of the fingers gives a
+// ScrollStop at the axis stop's time, and that Gio's own fling is a
+// Scroll of its own, marked kinetic, so that a program can tell it from
+// the device.
+func TestScrollEventsCarryTheSourceStepsAndStop(t *testing.T) {
+	ms := time.Millisecond
+	w := new(window)
+	s := &w.scroll
+
+	// One notch of a wheel on GNOME: an axis value of 10 and one step.
+	s.source = axisSource(0)
+	s.time, s.dist, s.steps = 5*ms, f32.Pt(0, 10), image.Pt(0, 1)
+	evts := w.scrollEvents(f32.Point{})
+	if len(evts) != 1 {
+		t.Fatalf("a notch gave %d events, want 1", len(evts))
+	}
+	if e := evts[0]; e.Kind != pointer.Scroll || e.ScrollSource != pointer.ScrollSourceWheel ||
+		e.ScrollSteps != f32.Pt(0, 1) || e.Scroll != f32.Pt(0, 100) || e.Time != 5*ms {
+		t.Errorf("a notch gave %+v", e)
+	}
+
+	// Fingers: a distance with no steps, then the stop.
+	s.source = axisSource(1)
+	s.time, s.dist = 10*ms, f32.Pt(0, 3.5)
+	s.stop, s.stopTime = true, 20*ms
+	evts = w.scrollEvents(f32.Point{})
+	if len(evts) != 2 {
+		t.Fatalf("fingers gave %d events, want 2", len(evts))
+	}
+	if e := evts[0]; e.Kind != pointer.Scroll || e.ScrollSource != pointer.ScrollSourceFinger ||
+		e.ScrollSteps != (f32.Point{}) || e.Scroll != f32.Pt(0, 3.5) {
+		t.Errorf("fingers gave %+v", e)
+	}
+	if e := evts[1]; e.Kind != pointer.ScrollStop || e.ScrollSource != pointer.ScrollSourceFinger || e.Time != 20*ms {
+		t.Errorf("the stop is %+v", e)
+	}
+
+	// The gathered state is gone, and a fling alone is kinetic.
+	evts = w.scrollEvents(f32.Pt(0, 7))
+	if len(evts) != 1 || evts[0].ScrollSource != pointer.ScrollSourceKinetic || evts[0].Scroll != f32.Pt(0, 7) {
+		t.Errorf("a fling gave %+v, want one kinetic Scroll of 7", evts)
+	}
+	if evts := w.scrollEvents(f32.Point{}); len(evts) != 0 {
+		t.Errorf("nothing gathered gave %+v", evts)
+	}
+
+	for v, want := range map[uint32]pointer.ScrollSource{
+		2: pointer.ScrollSourceContinuous, 3: pointer.ScrollSourceWheelTilt, 4: pointer.ScrollSourceUnknown,
+	} {
+		if got := axisSource(v); got != want {
+			t.Errorf("axis source %d is %v, want %v", v, got, want)
+		}
+	}
 }

@@ -215,6 +215,11 @@ type window struct {
 		time  time.Duration
 		steps image.Point
 		dist  f32.Point
+		// source is the axis source of the current frame of events.
+		source pointer.ScrollSource
+		// stop is set by an axis stop, at stopTime.
+		stop     bool
+		stopTime time.Duration
 	}
 	pointerBtns pointer.Buttons
 	lastPos     f32.Point
@@ -1355,6 +1360,8 @@ func gio_onPointerFrame(data unsafe.Pointer, p *C.struct_wl_pointer) {
 	}
 	w.flushScroll()
 	w.flushFling()
+	// wl_pointer.axis_source is for one frame of events.
+	w.scroll.source = pointer.ScrollSourceUnknown
 }
 
 func (w *window) flushFling() {
@@ -1376,7 +1383,11 @@ func (w *window) flushFling() {
 }
 
 //export gio_onPointerAxisSource
-func gio_onPointerAxisSource(data unsafe.Pointer, pointer *C.struct_wl_pointer, source C.uint32_t) {
+func gio_onPointerAxisSource(data unsafe.Pointer, p *C.struct_wl_pointer, source C.uint32_t) {
+	s := callbackLoad(data).(*wlSeat)
+	if w := s.pointerFocus; w != nil {
+		w.scroll.source = axisSource(uint32(source))
+	}
 }
 
 //export gio_onPointerAxisStop
@@ -1384,6 +1395,8 @@ func gio_onPointerAxisStop(data unsafe.Pointer, p *C.struct_wl_pointer, t, axis 
 	s := callbackLoad(data).(*wlSeat)
 	w := s.pointerFocus
 	w.fling.start = true
+	w.scroll.stop = true
+	w.scroll.stopTime = time.Duration(t) * time.Millisecond
 }
 
 //export gio_onPointerAxisDiscrete
@@ -2395,37 +2408,88 @@ func (w *window) flushScroll() {
 		dist := float32(w.fling.anim.Tick(time.Now()))
 		fling = w.fling.dir.Mul(dist)
 	}
+	if w.scroll.steps == (image.Point{}) && w.scroll.dist != (f32.Point{}) {
+		w.fling.xExtrapolation.SampleDelta(w.scroll.time, -w.scroll.dist.X)
+		w.fling.yExtrapolation.SampleDelta(w.scroll.time, -w.scroll.dist.Y)
+	}
+	// Take the events before processing them, otherwise we may
+	// recursively re-process the scroll distance.
+	for _, e := range w.scrollEvents(fling) {
+		e.Source = pointer.Mouse
+		e.Buttons = w.pointerBtns
+		e.Position = w.lastPos
+		e.Modifiers = w.disp.xkb.Modifiers()
+		w.ProcessEvent(e)
+	}
+}
+
+// scrollEvents takes the scroll events of the gathered axis events, and of
+// the distance that Gio's own fling moved since the last flush, if any.
+// A fling is a Scroll of its own with ScrollSourceKinetic, so that a
+// program that scrolls kinetically itself can tell it from the device.
+// The source stays for the rest of the frame of events.
+func (w *window) scrollEvents(fling f32.Point) []pointer.Event {
+	s := &w.scroll
+	var evts []pointer.Event
+	if fling != (f32.Point{}) {
+		evts = append(evts, pointer.Event{
+			Kind:         pointer.Scroll,
+			Scroll:       fling,
+			ScrollSource: pointer.ScrollSourceKinetic,
+			Time:         s.time,
+		})
+	}
 	// The Wayland reported scroll distance for
 	// discrete scroll axes is only 10 pixels, where
 	// 100 seems more appropriate.
 	const discreteScale = 10
-	if w.scroll.steps.X != 0 {
-		w.scroll.dist.X *= discreteScale
+	dist := s.dist
+	if s.steps.X != 0 {
+		dist.X *= discreteScale
 	}
-	if w.scroll.steps.Y != 0 {
-		w.scroll.dist.Y *= discreteScale
+	if s.steps.Y != 0 {
+		dist.Y *= discreteScale
 	}
-	total := w.scroll.dist.Add(fling)
-	if total == (f32.Point{}) {
-		return
+	if dist != (f32.Point{}) {
+		evts = append(evts, pointer.Event{
+			Kind:         pointer.Scroll,
+			Scroll:       dist,
+			ScrollSource: s.source,
+			ScrollSteps:  f32.Pt(float32(s.steps.X), float32(s.steps.Y)),
+			Time:         s.time,
+		})
 	}
-	if w.scroll.steps == (image.Point{}) {
-		w.fling.xExtrapolation.SampleDelta(w.scroll.time, -w.scroll.dist.X)
-		w.fling.yExtrapolation.SampleDelta(w.scroll.time, -w.scroll.dist.Y)
+	if s.stop {
+		evts = append(evts, pointer.Event{
+			Kind:         pointer.ScrollStop,
+			ScrollSource: s.source,
+			Time:         s.stopTime,
+		})
 	}
-	// Zero scroll distance prior to calling ProcessEvent, otherwise we may recursively
-	// re-process the scroll distance.
-	w.scroll.dist = f32.Point{}
-	w.scroll.steps = image.Point{}
-	w.ProcessEvent(pointer.Event{
-		Kind:      pointer.Scroll,
-		Source:    pointer.Mouse,
-		Buttons:   w.pointerBtns,
-		Position:  w.lastPos,
-		Scroll:    total,
-		Time:      w.scroll.time,
-		Modifiers: w.disp.xkb.Modifiers(),
-	})
+	s.dist, s.steps, s.stop = f32.Point{}, image.Point{}, false
+	return evts
+}
+
+// axisSource is the scroll source of a wl_pointer.axis_source value.
+func axisSource(source uint32) pointer.ScrollSource {
+	// The wl_pointer.axis_source enum of wayland.xml.
+	const (
+		wheel      = 0
+		finger     = 1
+		continuous = 2
+		wheelTilt  = 3
+	)
+	switch source {
+	case wheel:
+		return pointer.ScrollSourceWheel
+	case finger:
+		return pointer.ScrollSourceFinger
+	case continuous:
+		return pointer.ScrollSourceContinuous
+	case wheelTilt:
+		return pointer.ScrollSourceWheelTilt
+	}
+	return pointer.ScrollSourceUnknown
 }
 
 func (w *window) onPointerMotion(x, y C.wl_fixed_t, t C.uint32_t) {
