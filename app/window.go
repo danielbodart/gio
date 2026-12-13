@@ -939,6 +939,17 @@ func Title(t string) Option {
 	}
 }
 
+// AppID sets the window's application identifier, in place of the
+// process-wide ID, so that a program with more than one kind of window
+// can give each kind its own. A window manager matches its rules to it
+// and a desktop may group windows by it. Only Wayland uses it (the
+// xdg_toplevel app_id); elsewhere it does nothing.
+func AppID(id string) Option {
+	return func(_ unit.Metric, cnf *Config) {
+		cnf.AppID = id
+	}
+}
+
 // Size sets the size of the window. The mode will be changed to Windowed.
 func Size(w, h unit.Dp) Option {
 	if w <= 0 {

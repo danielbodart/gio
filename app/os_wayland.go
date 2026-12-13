@@ -1540,6 +1540,12 @@ func (w *window) Configure(options []Option) {
 	cnf := w.config
 	cnf.apply(cfg, options)
 	w.config.decoHeight = cnf.decoHeight
+	if id, ok := appIDChange(prev, cnf); ok {
+		w.config.AppID = cnf.AppID
+		cid := C.CString(id)
+		C.xdg_toplevel_set_app_id(w.topLvl, cid)
+		C.free(unsafe.Pointer(cid))
+	}
 	if w.decor != nil && prev.Decorated != cnf.Decorated {
 		if cnf.Decorated {
 			C.zxdg_toplevel_decoration_v1_set_mode(w.decor, C.ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE)
@@ -1616,6 +1622,19 @@ func (w *window) decoHeight() int {
 		return int(w.config.decoHeight)
 	}
 	return 0
+}
+
+// appIDChange returns the app_id to set when cnf changes the window's
+// AppID from prev. An empty AppID is the process-wide ID, which
+// createNativeWindow set.
+func appIDChange(prev, cnf Config) (string, bool) {
+	if prev.AppID == cnf.AppID {
+		return "", false
+	}
+	if cnf.AppID == "" {
+		return ID, true
+	}
+	return cnf.AppID, true
 }
 
 func (w *window) setTitle(prev, cnf Config) {

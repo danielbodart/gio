@@ -13,6 +13,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/io/pointer"
+	"gioui.org/unit"
 )
 
 // TestToplevelStatesSetTheMode checks that the states of a toplevel
@@ -226,5 +227,22 @@ func TestScrollEventsCarryTheSourceStepsAndStop(t *testing.T) {
 		if got := axisSource(v); got != want {
 			t.Errorf("axis source %d is %v, want %v", v, got, want)
 		}
+	}
+}
+
+// TestAppIDOptionChangesTheAppID checks that the AppID option gives the
+// app_id to set, that an unchanged AppID sets nothing, and that going
+// back to an empty AppID sets the process-wide ID.
+func TestAppIDOptionChangesTheAppID(t *testing.T) {
+	var cnf Config
+	cnf.apply(unit.Metric{}, []Option{AppID("example.surface")})
+	if id, ok := appIDChange(Config{}, cnf); !ok || id != "example.surface" {
+		t.Errorf("a new AppID: %q %v, want \"example.surface\" true", id, ok)
+	}
+	if _, ok := appIDChange(cnf, cnf); ok {
+		t.Error("an unchanged AppID sets an app_id")
+	}
+	if id, ok := appIDChange(cnf, Config{}); !ok || id != ID {
+		t.Errorf("an empty AppID: %q %v, want ID %q true", id, ok, ID)
 	}
 }

@@ -31,6 +31,9 @@ type Config struct {
 	MinSize image.Point
 	// Title is the window title displayed in its decoration bar.
 	Title string
+	// AppID is the window's application identifier, such as the
+	// Wayland app_id that window manager rules match. Empty means ID.
+	AppID string
 	// WindowMode is the window mode.
 	Mode WindowMode
 	// StatusColor is the color of the Android status bar.
