@@ -38,6 +38,11 @@ const (
 	ActionClose
 	// ActionMove moves a window directed by the user.
 	ActionMove
+	// ActionRequestAttention asks the platform to draw the user's attention
+	// to the window, without moving the focus to it. A platform may mark
+	// the window as urgent or show a message. Only applicable on Wayland,
+	// where it needs the xdg-activation protocol.
+	ActionRequestAttention
 )
 
 func (op ActionInputOp) Add(o *op.Ops) {
@@ -72,6 +77,8 @@ func (a Action) string() string {
 		return "ActionClose"
 	case ActionMove:
 		return "ActionMove"
+	case ActionRequestAttention:
+		return "ActionRequestAttention"
 	}
 	return ""
 }

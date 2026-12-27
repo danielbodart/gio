@@ -34,10 +34,27 @@ func (s *fakeCompositor) send(obj, opcode uint32, args ...uint32) {
 	}
 }
 
+// wlRequest is a request that the client sent: its object, its opcode
+// and its arguments as 32-bit words.
+type wlRequest struct {
+	obj, op uint32
+	args    []uint32
+}
+
 // requests reads the requests that the client has sent, without waiting,
 // and returns each as its object and opcode.
 func (s *fakeCompositor) requests() [][2]uint32 {
 	var reqs [][2]uint32
+	for _, r := range s.requestArgs() {
+		reqs = append(reqs, [2]uint32{r.obj, r.op})
+	}
+	return reqs
+}
+
+// requestArgs reads the requests that the client has sent, without
+// waiting, with their arguments.
+func (s *fakeCompositor) requestArgs() []wlRequest {
+	var reqs []wlRequest
 	buf := make([]byte, 4096)
 	n, err := syscall.Read(s.fd, buf)
 	if err == syscall.EAGAIN {
@@ -51,11 +68,15 @@ func (s *fakeCompositor) requests() [][2]uint32 {
 		if size < 8 || size > len(b) {
 			s.t.Fatalf("a request of %d bytes in %d", size, len(b))
 		}
-		reqs = append(reqs, [2]uint32{binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:]) & 0xffff})
-		if reqs[len(reqs)-1] == [2]uint32{1, 0} {
+		r := wlRequest{obj: binary.LittleEndian.Uint32(b), op: binary.LittleEndian.Uint32(b[4:]) & 0xffff}
+		for i := 8; i+4 <= size; i += 4 {
+			r.args = append(r.args, binary.LittleEndian.Uint32(b[i:]))
+		}
+		reqs = append(reqs, r)
+		if r.obj == 1 && r.op == 0 {
 			// wl_display.sync: wl_callback.done, then
 			// wl_display.delete_id.
-			cb := binary.LittleEndian.Uint32(b[8:])
+			cb := r.args[0]
 			s.send(cb, 0, 0)
 			s.send(1, 1, cb)
 		}
@@ -76,18 +97,15 @@ func wlString(v string) []uint32 {
 	return words
 }
 
-// TestDispatchSendsTheHandlersRequests checks that the requests an event
-// handler makes, such as the ack of a configure, leave before dispatch
-// returns, so before the program sees the events. The program may act on
-// them at once, for example by asking the compositor to change the
-// window, and the compositor must have the ack by then.
-func TestDispatchSendsTheHandlersRequests(t *testing.T) {
+// newFakeDisplay connects a wlDisplay to a fakeCompositor, past the
+// roundtrips of newWLDisplay. The compositor's socket does not block.
+func newFakeDisplay(t *testing.T) (*wlDisplay, *fakeCompositor) {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := &fakeCompositor{t: t, fd: fds[0]}
-	defer syscall.Close(fds[0])
+	t.Cleanup(func() { syscall.Close(fds[0]) })
 	// libwayland takes the client end from WAYLAND_SOCKET.
 	t.Setenv("WAYLAND_SOCKET", strconv.Itoa(fds[1]))
 	// The two roundtrips of newWLDisplay, answered from here.
@@ -111,11 +129,21 @@ func TestDispatchSendsTheHandlersRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.destroy()
+	t.Cleanup(d.destroy)
 	if err := syscall.SetNonblock(srv.fd, true); err != nil {
 		t.Fatal(err)
 	}
 	srv.requests()
+	return d, srv
+}
+
+// TestDispatchSendsTheHandlersRequests checks that the requests an event
+// handler makes, such as the ack of a configure, leave before dispatch
+// returns, so before the program sees the events. The program may act on
+// them at once, for example by asking the compositor to change the
+// window, and the compositor must have the ack by then.
+func TestDispatchSendsTheHandlersRequests(t *testing.T) {
+	d, srv := newFakeDisplay(t)
 
 	// wl_registry.global for a wl_compositor: the handler binds it.
 	srv.send(2, 0, append(append([]uint32{1}, wlString("wl_compositor")...), 4)...)

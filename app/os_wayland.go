@@ -54,12 +54,16 @@ import (
 // The cursor-shape protocol refers to the tablet tool interface.
 //go:generate wayland-scanner private-code /usr/share/wayland-protocols/stable/tablet/tablet-v2.xml wayland_tablet.c
 
+//go:generate wayland-scanner client-header /usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml wayland_xdg_activation.h
+//go:generate wayland-scanner private-code /usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml wayland_xdg_activation.c
+
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_xdg_shell.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_xdg_decoration.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_text_input.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_primary_selection.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_cursor_shape.c
 //go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_tablet.c
+//go:generate sed -i "1s;^;//go:build ((linux \\&\\& !android) || freebsd) \\&\\& !nowayland\\n\\n;" wayland_xdg_activation.c
 
 /*
 #cgo linux pkg-config: wayland-client wayland-cursor
@@ -75,6 +79,7 @@ import (
 #include "wayland_xdg_decoration.h"
 #include "wayland_primary_selection.h"
 #include "wayland_cursor_shape.h"
+#include "wayland_xdg_activation.h"
 
 extern const struct wl_registry_listener gio_registry_listener;
 extern const struct wl_surface_listener gio_surface_listener;
@@ -95,6 +100,7 @@ extern const struct wl_data_source_listener gio_data_source_listener;
 extern const struct zwp_primary_selection_device_v1_listener gio_primary_selection_device_listener;
 extern const struct zwp_primary_selection_offer_v1_listener gio_primary_selection_offer_listener;
 extern const struct zwp_primary_selection_source_v1_listener gio_primary_selection_source_listener;
+extern const struct xdg_activation_token_v1_listener gio_xdg_activation_token_listener;
 */
 import "C"
 
@@ -116,6 +122,10 @@ type wlDisplay struct {
 	// cursorShape is nil if the compositor does not draw cursors
 	// by name.
 	cursorShape *C.struct_wp_cursor_shape_manager_v1
+
+	// activation is nil if the compositor has no xdg-activation, so
+	// a window cannot ask for attention.
+	activation *C.struct_xdg_activation_v1
 
 	// Notification pipe fds.
 	notify struct {
@@ -226,6 +236,10 @@ type window struct {
 	lastTouch   f32.Point
 	textInput   bool
 	inputHint   key.InputHint
+
+	// attention is the activation token of a pending request for
+	// attention, or nil.
+	attention *C.struct_xdg_activation_token_v1
 
 	cursor struct {
 		// theme and surf draw the cursor when the compositor
@@ -468,7 +482,7 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
 		primaryReads: make(chan transfer.DataEvent, 1),
 		drops:        make(chan wlDrop, 1),
 	}
-	w.surf = C.wl_compositor_create_surface(d.compositor)
+	w.surf = d.createSurface()
 	if w.surf == nil {
 		w.destroy()
 		return nil, errors.New("wayland: wl_compositor_create_surface failed")
@@ -518,7 +532,7 @@ func (w *window) themeCursor(name pointer.Cursor) *C.struct_wl_cursor {
 		if w.cursor.theme == nil {
 			return nil
 		}
-		w.cursor.surf = C.wl_compositor_create_surface(w.disp.compositor)
+		w.cursor.surf = w.disp.createSurface()
 		C.wl_surface_set_buffer_scale(w.cursor.surf, C.int32_t(w.scale))
 	}
 	if w.cursor.surf == nil {
@@ -987,6 +1001,8 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
 	case "wp_cursor_shape_manager_v1":
 		d.cursorShape = (*C.struct_wp_cursor_shape_manager_v1)(C.wl_registry_bind(reg, name, &C.wp_cursor_shape_manager_v1_interface, 1))
 		d.bindCursorShape()
+	case "xdg_activation_v1":
+		d.activation = (*C.struct_xdg_activation_v1)(C.wl_registry_bind(reg, name, &C.xdg_activation_v1_interface, 1))
 	}
 }
 
@@ -1653,8 +1669,54 @@ func (w *window) Perform(actions system.Action) {
 		switch action {
 		case system.ActionClose:
 			w.requestClose()
+		case system.ActionRequestAttention:
+			w.requestAttention()
 		}
 	})
+}
+
+func (d *wlDisplay) createSurface() *C.struct_wl_surface {
+	return C.wl_compositor_create_surface(d.compositor)
+}
+
+// requestAttention asks the compositor to draw the user's attention to
+// the window. It uses xdg-activation: the window gets an activation
+// token for its surface, and when the token is done, asks for its own
+// activation with it. The token has no input serial, because the request
+// does not come from the user's input. So the compositor does not give
+// the window the focus. It marks the window as one that wants
+// attention instead: sway marks it urgent, and GNOME shows that the
+// window is ready. A request while one is pending does nothing.
+func (w *window) requestAttention() {
+	if w.disp.activation == nil || w.surf == nil || w.attention != nil {
+		return
+	}
+	tok := C.xdg_activation_v1_get_activation_token(w.disp.activation)
+	if tok == nil {
+		return
+	}
+	w.attention = tok
+	callbackStore(unsafe.Pointer(tok), w)
+	C.xdg_activation_token_v1_add_listener(tok, &C.gio_xdg_activation_token_listener, unsafe.Pointer(tok))
+	C.xdg_activation_token_v1_set_surface(tok, w.surf)
+	C.xdg_activation_token_v1_commit(tok)
+}
+
+// dropAttention destroys the pending activation token, if there is one.
+func (w *window) dropAttention() {
+	if w.attention == nil {
+		return
+	}
+	callbackDelete(unsafe.Pointer(w.attention))
+	C.xdg_activation_token_v1_destroy(w.attention)
+	w.attention = nil
+}
+
+//export gio_onActivationTokenDone
+func gio_onActivationTokenDone(data unsafe.Pointer, tok *C.struct_xdg_activation_token_v1, token *C.char) {
+	w := callbackLoad(data).(*window)
+	C.xdg_activation_v1_activate(w.disp.activation, token, w.surf)
+	w.dropAttention()
 }
 
 // moveSlop is how far the pointer moves with the button down before a
@@ -2164,6 +2226,7 @@ func (w *window) destroy() {
 		C.wl_callback_destroy(w.lastFrameCallback)
 		w.lastFrameCallback = nil
 	}
+	w.dropAttention()
 	if w.cursor.surf != nil {
 		C.wl_surface_destroy(w.cursor.surf)
 	}
@@ -2867,6 +2930,9 @@ func (d *wlDisplay) destroy() {
 	}
 	if d.wm != nil {
 		C.xdg_wm_base_destroy(d.wm)
+	}
+	if d.activation != nil {
+		C.xdg_activation_v1_destroy(d.activation)
 	}
 	for _, output := range d.outputMap {
 		C.wl_output_destroy(output)
