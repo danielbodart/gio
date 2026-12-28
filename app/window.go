@@ -100,9 +100,16 @@ type Window struct {
 	// the window is closed.
 	gpuErr error
 
-	// invMu protects mayInvalidate.
-	invMu         sync.Mutex
+	// invMu protects mayInvalidate and invalidated.
+	invMu sync.Mutex
+	// mayInvalidate is true while the window waits for events, and an
+	// Invalidate must wake it.
 	mayInvalidate bool
+	// invalidated records an Invalidate that came while the window was
+	// awake. The frame of that wake-up may have read the program's
+	// state before the change that the Invalidate is for, so the
+	// window wakes once more before it waits.
+	invalidated bool
 
 	// coalesced tracks the most recent events waiting to be delivered
 	// to the client.
@@ -324,6 +331,8 @@ func (w *Window) Invalidate() {
 	if w.mayInvalidate {
 		w.mayInvalidate = false
 		w.driver.Invalidate()
+	} else if w.driver != nil {
+		w.invalidated = true
 	}
 }
 
@@ -640,6 +649,15 @@ func (w *Window) nextEvent() (event.Event, bool) {
 	}
 	w.invMu.Lock()
 	defer w.invMu.Unlock()
+	if w.invalidated && w.driver != nil {
+		// An Invalidate came after the window woke, perhaps after
+		// the program read its state for the last frame. Wake the
+		// window again, or that change is never drawn.
+		w.invalidated = false
+		w.driver.Invalidate()
+		return nil, false
+	}
+	w.invalidated = false
 	w.mayInvalidate = w.driver != nil
 	return nil, false
 }

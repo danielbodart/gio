@@ -60,15 +60,77 @@ func TestFrameSurvivesNestedFrameEvent(t *testing.T) {
 	}
 }
 
+// TestInvalidateDuringFrameWakesTheWindowAgain checks that an
+// Invalidate that comes while the program draws the frame of an earlier
+// Invalidate is not lost. The program read its state at the start of
+// that frame, so the change that the second Invalidate is for is not in
+// it. The window must wake once more before it waits for events.
+func TestInvalidateDuringFrameWakesTheWindowAgain(t *testing.T) {
+	w := new(Window)
+	d := &testDriver{w: w}
+	w.driver = d
+	w.gpu = new(testGPU)
+	w.ctx = &testContext{lock: func() {}}
+
+	// The window waits for events, and the program's other goroutine
+	// asks for a frame.
+	if _, ok := w.nextEvent(); ok {
+		t.Fatal("an event before any came")
+	}
+	w.Invalidate()
+	if d.invalidates != 1 {
+		t.Fatalf("the driver got %d wake-ups, want 1", d.invalidates)
+	}
+
+	// The wake-up brings a frame, and the program starts to draw it.
+	w.processEvent(testFrameEvent())
+	evt, ok := w.nextEvent()
+	if !ok {
+		t.Fatal("no frame event")
+	}
+	// Its state changes now, and it asks for a frame again.
+	w.Invalidate()
+	evt.(FrameEvent).Frame(new(op.Ops))
+
+	if _, ok := w.nextEvent(); ok {
+		t.Fatal("an event after the frame")
+	}
+	if d.invalidates != 2 {
+		t.Fatalf("the driver got %d wake-ups, want 2: the change after the frame's start is never drawn", d.invalidates)
+	}
+
+	// After that wake-up and its frame, the window waits, and the next
+	// Invalidate wakes it as before.
+	w.processEvent(testFrameEvent())
+	evt, ok = w.nextEvent()
+	if !ok {
+		t.Fatal("no frame event after the second wake-up")
+	}
+	evt.(FrameEvent).Frame(new(op.Ops))
+	if _, ok := w.nextEvent(); ok {
+		t.Fatal("an event after the second frame")
+	}
+	if d.invalidates != 2 {
+		t.Fatalf("the driver got %d wake-ups with no Invalidate, want 2", d.invalidates)
+	}
+	w.Invalidate()
+	if d.invalidates != 3 {
+		t.Fatalf("the driver got %d wake-ups, want 3", d.invalidates)
+	}
+}
+
 func testFrameEvent() frameEvent {
 	return frameEvent{FrameEvent: FrameEvent{Size: image.Pt(100, 100)}}
 }
 
 type testDriver struct {
 	driver
-	w      *Window
-	nested int
+	w           *Window
+	nested      int
+	invalidates int
 }
+
+func (d *testDriver) Invalidate() { d.invalidates++ }
 
 func (d *testDriver) Frame(frame *op.Ops)                 { d.w.processFrame(frame, nil) }
 func (d *testDriver) SetAnimating(bool)                   {}
